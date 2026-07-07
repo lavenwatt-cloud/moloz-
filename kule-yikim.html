@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Kule Yıkım — MOLOZ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Work+Sans:wght@400;600&family=Space+Mono&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../style.css">
+<style>
+  body{ background: var(--bg); }
+  .game-wrap{ max-width: 900px; margin: 0 auto; padding: 18px 16px 40px; }
+  .game-header{ display:flex; align-items:center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 10px; }
+  .back-link{ color: var(--text-dim); font-size: 14px; }
+  .back-link:hover{ color: var(--accent-2); }
+  .stat{
+    font-family:'Space Mono', monospace;
+    color: var(--accent-2);
+    font-size: 14px;
+    background: var(--panel);
+    padding: 6px 12px;
+    border-radius: var(--radius);
+  }
+  #stage{
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16/10;
+    background: linear-gradient(180deg, #2a2f3d 0%, #3d3f45 60%, #4a4a48 100%);
+    border-radius: var(--radius);
+    overflow: hidden;
+    border: 3px solid var(--stripe-dark);
+    touch-action: none;
+    cursor: crosshair;
+  }
+  canvas{ display:block; width:100%; height:100%; }
+
+  .toolbar{
+    display:flex; gap: 8px; margin-top: 14px; flex-wrap: wrap;
+    align-items:center; justify-content: space-between;
+  }
+  .weapons{ display:flex; gap: 8px; flex-wrap: wrap; }
+  .weapon-btn{
+    background: var(--panel);
+    border: 2px solid transparent;
+    border-radius: var(--radius);
+    color: var(--text);
+    font-family:'Work Sans', sans-serif;
+    font-weight:600;
+    font-size: 13px;
+    padding: 10px 14px;
+    cursor:pointer;
+    display:flex; align-items:center; gap:6px;
+    transition: border-color .12s ease, background .12s ease;
+  }
+  .weapon-btn .ic{ font-size: 20px; }
+  .weapon-btn.active{ border-color: var(--accent); background: #3a352c; }
+  .weapon-btn:hover{ border-color: var(--accent-2); }
+
+  .rebuild-btn{
+    background: var(--stripe-dark);
+    color: var(--accent-2);
+    border: 2px solid var(--accent-2);
+    border-radius: var(--radius);
+    font-family:'Anton', sans-serif;
+    letter-spacing: .5px;
+    text-transform: uppercase;
+    font-size: 13px;
+    padding: 10px 16px;
+    cursor: pointer;
+  }
+  .rebuild-btn:hover{ background: var(--accent-2); color: var(--stripe-dark); }
+
+  .hint{
+    color: var(--text-dim);
+    font-size: 12px;
+    margin-top: 10px;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<nav class="topbar">
+  <a href="../index.html" class="logo">MOLOZ<span>.</span></a>
+</nav>
+<div class="hazard-strip"></div>
+
+<div class="game-wrap">
+  <div class="game-header">
+    <a href="../index.html" class="back-link">← ana sayfaya dön</a>
+    <div class="stat mono">YIKILAN BLOK: <span id="scoreVal">0</span></div>
+  </div>
+
+  <div id="stage">
+    <canvas id="c"></canvas>
+  </div>
+
+  <div class="toolbar">
+    <div class="weapons">
+      <button class="weapon-btn active" data-w="bomb"><span class="ic">💣</span> Bomba</button>
+      <button class="weapon-btn" data-w="missile"><span class="ic">🚀</span> Füze</button>
+      <button class="weapon-btn" data-w="meteor"><span class="ic">☄️</span> Meteor</button>
+      <button class="weapon-btn" data-w="lightning"><span class="ic">⚡</span> Yıldırım</button>
+    </div>
+    <button class="rebuild-btn" id="rebuildBtn">Şehri Yeniden Kur</button>
+  </div>
+
+  <p class="hint">Bir silah seç, sonra şehre dokun / tıkla. Deniyorsun, yıkıyorsun, yeniden kuruyorsun.</p>
+</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const stage = document.getElementById('stage');
+  const scoreEl = document.getElementById('scoreVal');
+
+  let W, H, DPR;
+  function resize(){
+    DPR = window.devicePixelRatio || 1;
+    W = stage.clientWidth;
+    H = stage.clientHeight;
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    buildCity();
+  }
+
+  const BRICK = 10;
+  const GROUND_MARGIN = 30;
+  let cols = [];       // her sütun: {baseX, rows: [brickObj|null], maxRows}
+  let groundY = 0;
+  let score = 0;
+  let debris = [];      // uçuşan parçacıklar
+  let projectiles = []; // füze/meteor
+  let shake = 0;
+  let flash = 0;
+
+  const buildingPalette = [
+    '#6b6f76', '#5c6067', '#797d84', '#4f5359'
+  ];
+
+  function buildCity(){
+    cols = [];
+    groundY = H - GROUND_MARGIN;
+    const nCols = Math.floor(W / BRICK);
+    const maxRows = Math.floor((groundY) / BRICK);
+
+    let x = 0;
+    while(x < nCols){
+      // sokak boşluğu mu bina mı?
+      const isStreet = Math.random() < 0.12 && x > 2;
+      if(isStreet){
+        cols.push(null);
+        x++;
+        continue;
+      }
+      const buildingWidth = 3 + Math.floor(Math.random()*5);
+      const heightBricks = 6 + Math.floor(Math.random()* (maxRows-6));
+      const color = buildingPalette[Math.floor(Math.random()*buildingPalette.length)];
+      for(let i=0;i<buildingWidth && x<nCols;i++,x++){
+        const rows = new Array(maxRows).fill(null);
+        for(let r=0;r<heightBricks;r++){
+          rows[r] = {
+            color,
+            lit: Math.random() < 0.22,
+            fallOffset: 0,
+            fallVel: 0
+          };
+        }
+        cols.push({ rows, maxRows, colorSeed: color });
+      }
+    }
+    score = 0;
+    scoreEl.textContent = score;
+    debris = [];
+    projectiles = [];
+  }
+
+  // ---- yıkım mantığı ----
+  function brickPos(colIndex, rowIndex){
+    const x = colIndex*BRICK + BRICK/2;
+    const y = groundY - (rowIndex+1)*BRICK + BRICK/2;
+    return {x,y};
+  }
+
+  function explode(cx, cy, radius, {particleCount=26, shakeAmt=6}={}){
+    flash = Math.min(1, flash+0.5);
+    shake = Math.max(shake, shakeAmt);
+    playBoom(radius);
+
+    const touchedCols = new Set();
+
+    for(let ci=0; ci<cols.length; ci++){
+      const col = cols[ci];
+      if(!col) continue;
+      for(let ri=0; ri<col.rows.length; ri++){
+        const b = col.rows[ri];
+        if(!b) continue;
+        const p = brickPos(ci, ri);
+        const dx = p.x-cx, dy = p.y-cy;
+        const dist = Math.sqrt(dx*dx+dy*dy);
+        if(dist <= radius){
+          col.rows[ri] = null;
+          score++;
+          touchedCols.add(ci);
+          const speed = 2 + Math.random()*4 + (radius-dist)*0.05;
+          const ang = Math.atan2(dy,dx) + (Math.random()-0.5)*0.8;
+          debris.push({
+            x:p.x, y:p.y,
+            vx: Math.cos(ang)*speed,
+            vy: Math.sin(ang)*speed - 2,
+            rot: Math.random()*Math.PI,
+            vr: (Math.random()-0.5)*0.3,
+            size: BRICK*(0.5+Math.random()*0.5),
+            color: b.color,
+            life: 60+Math.random()*40
+          });
+        }
+      }
+    }
+    scoreEl.textContent = score;
+    touchedCols.forEach(ci => compactColumn(ci));
+  }
+
+  function compactColumn(ci){
+    const col = cols[ci];
+    if(!col) return;
+    const alive = [];
+    for(let ri=0; ri<col.rows.length; ri++){
+      if(col.rows[ri]) alive.push({brick: col.rows[ri], oldRow: ri});
+    }
+    const newRows = new Array(col.maxRows).fill(null);
+    alive.forEach((entry, newIndex) => {
+      const drop = entry.oldRow - newIndex; // kaç sıra düştü
+      entry.brick.fallOffset = drop * BRICK; // görsel olarak yukarıdan başlasın
+      entry.brick.fallVel = 0;
+      newRows[newIndex] = entry.brick;
+    });
+    col.rows = newRows;
+  }
+
+  // ---- silahlar ----
+  let currentWeapon = 'bomb';
+  document.querySelectorAll('.weapon-btn').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      document.querySelectorAll('.weapon-btn').forEach(b=>b.classList.remove('active'));
+      btn.classList.add('active');
+      currentWeapon = btn.dataset.w;
+    });
+  });
+
+  function fireWeapon(x, y){
+    switch(currentWeapon){
+      case 'bomb':
+        explode(x, y, BRICK*4.2, {particleCount:24, shakeAmt:6});
+        break;
+      case 'missile':
+        projectiles.push({
+          type:'missile', x: x, y: -20, tx:x, ty: y,
+          vx: 0, vy: 9, trail:[]
+        });
+        break;
+      case 'meteor':
+        {
+          const startX = x + (Math.random()>0.5?-1:1)*(120+Math.random()*80);
+          projectiles.push({
+            type:'meteor', x:startX, y:-40, tx:x, ty:y,
+            vx:(x-startX)/40, vy: 10, trail:[]
+          });
+        }
+        break;
+      case 'lightning':
+        strikeLightning(x);
+        break;
+    }
+  }
+
+  function strikeLightning(x){
+    flash = 1;
+    shake = Math.max(shake, 4);
+    playBoom(20, true);
+    const width = BRICK*2.6;
+    explodeRect(x-width/2, 0, width, groundY);
+    lightningBolt = { x, life: 14 };
+  }
+
+  let lightningBolt = null;
+
+  function explodeRect(rx, ry, rw, rh){
+    const touchedCols = new Set();
+    for(let ci=0; ci<cols.length; ci++){
+      const col = cols[ci];
+      if(!col) continue;
+      const cx = ci*BRICK + BRICK/2;
+      if(cx < rx || cx > rx+rw) continue;
+      for(let ri=0; ri<col.rows.length; ri++){
+        const b = col.rows[ri];
+        if(!b) continue;
+        const p = brickPos(ci,ri);
+        if(p.y >= ry && p.y <= ry+rh){
+          col.rows[ri] = null;
+          score++;
+          touchedCols.add(ci);
+          debris.push({
+            x:p.x, y:p.y,
+            vx:(Math.random()-0.5)*3,
+            vy:-Math.random()*3,
+            rot:0, vr:(Math.random()-0.5)*0.3,
+            size: BRICK*0.7,
+            color: b.color,
+            life: 50
+          });
+        }
+      }
+    }
+    scoreEl.textContent = score;
+    touchedCols.forEach(ci=>compactColumn(ci));
+  }
+
+  // ---- girdi ----
+  function getPos(e){
+    const rect = stage.getBoundingClientRect();
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    return { x: clientX-rect.left, y: clientY-rect.top };
+  }
+  stage.addEventListener('pointerdown', (e)=>{
+    const p = getPos(e);
+    fireWeapon(p.x, p.y);
+  });
+
+  // ---- ses (Web Audio, dış dosya yok) ----
+  let actx;
+  function ensureAudio(){
+    if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
+  }
+  function playBoom(radius, sharp=false){
+    try{
+      ensureAudio();
+      const dur = sharp? 0.15 : 0.4;
+      const bufferSize = actx.sampleRate*dur;
+      const buffer = actx.createBuffer(1, bufferSize, actx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for(let i=0;i<bufferSize;i++){
+        data[i] = (Math.random()*2-1) * Math.pow(1-i/bufferSize, 2);
+      }
+      const noise = actx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = actx.createBiquadFilter();
+      filter.type = sharp? 'highpass':'lowpass';
+      filter.frequency.value = sharp? 1200 : Math.max(200, 900-radius*8);
+      const gain = actx.createGain();
+      gain.gain.value = 0.5;
+      gain.gain.exponentialRampToValueAtTime(0.001, actx.currentTime+dur);
+      noise.connect(filter).connect(gain).connect(actx.destination);
+      noise.start();
+    }catch(e){ /* ses olmasa da oyun çalışsın */ }
+  }
+
+  document.body.addEventListener('pointerdown', ()=>{ ensureAudio(); }, {once:true});
+
+  // ---- döngü ----
+  function update(){
+    // projeler
+    for(let i=projectiles.length-1;i>=0;i--){
+      const pr = projectiles[i];
+      pr.trail.push({x:pr.x,y:pr.y});
+      if(pr.trail.length>8) pr.trail.shift();
+      pr.x += pr.vx;
+      pr.y += pr.vy;
+      if(pr.y >= pr.ty){
+        if(pr.type==='missile') explode(pr.tx, pr.ty, BRICK*5.5, {shakeAmt:9});
+        if(pr.type==='meteor') explode(pr.tx, pr.ty, BRICK*7.5, {shakeAmt:13});
+        projectiles.splice(i,1);
+      }
+    }
+
+    // enkaz parçacıkları
+    for(let i=debris.length-1;i>=0;i--){
+      const d = debris[i];
+      d.vy += 0.25;
+      d.x += d.vx;
+      d.y += d.vy;
+      d.rot += d.vr;
+      d.life--;
+      if(d.y > groundY+30 || d.life<=0) debris.splice(i,1);
+    }
+
+    // düşen bloklar (fallOffset -> 0)
+    for(const col of cols){
+      if(!col) continue;
+      for(const b of col.rows){
+        if(b && b.fallOffset>0.1){
+          b.fallVel += 0.9;
+          b.fallOffset -= b.fallVel;
+          if(b.fallOffset<0) b.fallOffset=0;
+        }
+      }
+    }
+
+    if(shake>0) shake *= 0.85;
+    if(shake<0.1) shake=0;
+    if(flash>0) flash *= 0.85;
+    if(lightningBolt){ lightningBolt.life--; if(lightningBolt.life<=0) lightningBolt=null; }
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    ctx.save();
+    if(shake>0){
+      ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
+    }
+
+    // gökyüzü
+    const sky = ctx.createLinearGradient(0,0,0,H);
+    sky.addColorStop(0, '#2a2f3d');
+    sky.addColorStop(1, '#484a48');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0,0,W,H);
+
+    // binalar
+    for(let ci=0; ci<cols.length; ci++){
+      const col = cols[ci];
+      if(!col) continue;
+      const x = ci*BRICK;
+      for(let ri=0; ri<col.rows.length; ri++){
+        const b = col.rows[ri];
+        if(!b) continue;
+        const y = groundY - (ri+1)*BRICK - b.fallOffset;
+        ctx.fillStyle = b.color;
+        ctx.fillRect(x, y, BRICK-1, BRICK-1);
+        if(b.lit){
+          ctx.fillStyle = 'rgba(255,197,61,0.85)';
+          ctx.fillRect(x+2, y+2, BRICK-5, BRICK-5);
+        }
+      }
+    }
+
+    // zemin
+    ctx.fillStyle = '#141312';
+    ctx.fillRect(0, groundY, W, H-groundY);
+    ctx.fillStyle = '#ffc53d';
+    ctx.fillRect(0, groundY, W, 3);
+
+    // enkaz
+    for(const d of debris){
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      ctx.rotate(d.rot);
+      ctx.globalAlpha = Math.min(1, d.life/30);
+      ctx.fillStyle = d.color;
+      ctx.fillRect(-d.size/2,-d.size/2,d.size,d.size);
+      ctx.restore();
+    }
+
+    // projeler + izleri
+    for(const pr of projectiles){
+      ctx.strokeStyle = pr.type==='meteor' ? 'rgba(255,107,53,0.6)' : 'rgba(255,197,61,0.6)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      pr.trail.forEach((t,i)=>{
+        if(i===0) ctx.moveTo(t.x,t.y); else ctx.lineTo(t.x,t.y);
+      });
+      ctx.stroke();
+      ctx.fillStyle = pr.type==='meteor' ? '#ff6b35' : '#ede6d6';
+      ctx.beginPath();
+      ctx.arc(pr.x, pr.y, pr.type==='meteor'?7:4, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    // yıldırım
+    if(lightningBolt){
+      ctx.strokeStyle = '#fffbe0';
+      ctx.lineWidth = 4;
+      ctx.globalAlpha = lightningBolt.life/14;
+      ctx.beginPath();
+      let lx = lightningBolt.x;
+      ctx.moveTo(lx, 0);
+      for(let y=0; y<groundY; y+=24){
+        lx += (Math.random()-0.5)*18;
+        ctx.lineTo(lx, y+24);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // patlama flaşı
+    if(flash>0.02){
+      ctx.fillStyle = `rgba(255,255,255,${flash*0.25})`;
+      ctx.fillRect(0,0,W,H);
+    }
+
+    ctx.restore();
+  }
+
+  function loop(){
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  document.getElementById('rebuildBtn').addEventListener('click', buildCity);
+  window.addEventListener('resize', resize);
+  resize();
+  loop();
+})();
+</script>
+</body>
+</html>
